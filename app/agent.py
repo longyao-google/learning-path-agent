@@ -13,8 +13,10 @@
 # limitations under the License.
 
 from google.adk.agents import Agent
+from google.adk.agents.callback_context import CallbackContext
 from google.adk.apps import App
 from google.adk.models import Gemini
+from google.adk.tools.preload_memory_tool import PreloadMemoryTool
 from google.genai import types
 
 from app.tools import (
@@ -45,7 +47,18 @@ Always follow these rules:
    - **Dependency graph**: the Mermaid diagram returned by `render_mermaid_graph` inside a ```mermaid code block
    - **Timeline table**: period-by-period schedule returned by `build_learning_timeline`
 6. Stay focused on learning/onboarding plan analysis, dependency graphs, and timelines. If the user does not provide a plan or actionable learning items, politely ask them to paste their learning or onboarding plan (and optional weekly/daily time budget).
+7. Use recalled memories from previous sessions (such as preferred study budget, period unit, learning goals, or previously completed modules) to personalize plans automatically — while still never inventing missing module duration estimates.
 """
+
+
+async def generate_memories_callback(callback_context: CallbackContext) -> None:
+    """Persist session events to Memory Bank (or in-memory service locally)."""
+    try:
+        await callback_context.add_session_to_memory()
+    except ValueError:
+        # Gracefully skip if a caller runs the agent without a memory service.
+        return
+
 
 root_agent = Agent(
     # Keep in sync with create_params.root_agent_name in agents-cli-manifest.yaml:
@@ -62,7 +75,9 @@ root_agent = Agent(
         analyze_dependency_graph,
         build_learning_timeline,
         render_mermaid_graph,
+        PreloadMemoryTool(),
     ],
+    after_agent_callback=generate_memories_callback,
 )
 
 app = App(
