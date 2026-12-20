@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import time
+
 from google.adk.agents import Agent
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.apps import App
@@ -19,11 +21,15 @@ from google.adk.models import Gemini
 from google.adk.tools.preload_memory_tool import PreloadMemoryTool
 from google.genai import types
 
+from app.observability import get_structured_logger, log_intent_outcome
 from app.tools import (
     analyze_dependency_graph,
     build_learning_timeline,
     render_mermaid_graph,
+    request_plan_approval,
 )
+
+_logger = get_structured_logger("learning_path_agent.agent")
 
 MODEL = "gemini-4-hydrogen"
 
@@ -48,15 +54,31 @@ Always follow these rules:
    - **Timeline table**: period-by-period schedule returned by `build_learning_timeline`
 6. Stay focused on learning/onboarding plan analysis, dependency graphs, and timelines. If the user does not provide a plan or actionable learning items, politely ask them to paste their learning or onboarding plan (and optional weekly/daily time budget).
 7. Use recalled memories from previous sessions (such as preferred study budget, period unit, learning goals, or previously completed modules) to personalize plans automatically — while still never inventing missing module duration estimates.
+8. Human-in-the-loop approval gate: whenever proposed assumptions need sign-off (e.g., applying default durations for missing estimates, proposing which edge to remove to break a cycle, or when the user asks to review before scheduling), call `request_plan_approval` and wait for explicit user approval before calling `build_learning_timeline` to finalize the schedule.
 """
 
 
 async def generate_memories_callback(callback_context: CallbackContext) -> None:
     """Persist session events to Memory Bank (or in-memory service locally)."""
+    start = time.perf_counter()
     try:
         await callback_context.add_session_to_memory()
+        log_intent_outcome(
+            _logger,
+            event="memory_callback",
+            intent="persist_session_memory",
+            outcome="ok",
+            duration_ms=(time.perf_counter() - start) * 1000,
+        )
     except ValueError:
-        # Gracefully skip if a caller runs the agent without a memory service.
+        log_intent_outcome(
+            _logger,
+            event="memory_callback",
+            intent="persist_session_memory",
+            outcome="skipped",
+            duration_ms=(time.perf_counter() - start) * 1000,
+            error_type="memory_service_unavailable",
+        )
         return
 
 
@@ -75,6 +97,7 @@ root_agent = Agent(
         analyze_dependency_graph,
         build_learning_timeline,
         render_mermaid_graph,
+        request_plan_approval,
         PreloadMemoryTool(),
     ],
     after_agent_callback=generate_memories_callback,

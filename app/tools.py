@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from collections import defaultdict, deque
 from typing import Any
+
+from google.adk.tools import ToolContext
+
+from app.observability import get_structured_logger, log_intent_outcome
+
+_logger = get_structured_logger("learning_path_agent.tools")
 
 
 def _validate_and_normalize(
@@ -212,8 +219,18 @@ def analyze_dependency_graph(
         total_effort_hours, critical_path, critical_path_hours, node_schedule,
         completed_ids, warnings), or a structured error / needs_clarification dict.
     """
+    start = time.perf_counter()
     by_id, completed_set, warnings, error = _validate_and_normalize(modules, completed_ids)
     if error is not None:
+        log_intent_outcome(
+            _logger,
+            event="tool_execution",
+            intent="analyze_dependency_graph",
+            outcome=str(error.get("status", "error")),
+            duration_ms=(time.perf_counter() - start) * 1000,
+            error_type=error.get("error_type"),
+            details={"module_count": len(modules) if isinstance(modules, list) else 0},
+        )
         return error
 
     active_ids = [mid for mid in by_id if mid not in completed_set]
@@ -321,7 +338,7 @@ def analyze_dependency_graph(
         for mid in topo_order
     ]
 
-    return {
+    result = {
         "status": "ok",
         "topological_order": topo_order,
         "parallel_waves": parallel_waves,
@@ -332,6 +349,21 @@ def analyze_dependency_graph(
         "completed_ids": sorted(completed_set),
         "warnings": warnings,
     }
+    log_intent_outcome(
+        _logger,
+        event="tool_execution",
+        intent="analyze_dependency_graph",
+        outcome="ok",
+        duration_ms=(time.perf_counter() - start) * 1000,
+        details={
+            "module_count": len(modules),
+            "completed_count": len(completed_set),
+            "total_effort_hours": total_effort,
+            "critical_path_hours": round(critical_duration, 4),
+            "wave_count": len(parallel_waves),
+        },
+    )
+    return result
 
 
 def build_learning_timeline(
@@ -353,6 +385,7 @@ def build_learning_timeline(
         total_effort_hours, critical_path, critical_path_hours, warnings —
         or a structured error / needs_clarification dict.
     """
+    start = time.perf_counter()
     if (
         isinstance(hours_per_period, bool)
         or not isinstance(hours_per_period, (int, float))
@@ -360,14 +393,32 @@ def build_learning_timeline(
         or math.isinf(hours_per_period)
         or hours_per_period <= 0
     ):
-        return {
+        err = {
             "status": "error",
             "error_type": "invalid_budget",
             "message": "hours_per_period must be a finite positive number.",
         }
+        log_intent_outcome(
+            _logger,
+            event="tool_execution",
+            intent="build_learning_timeline",
+            outcome="error",
+            duration_ms=(time.perf_counter() - start) * 1000,
+            error_type="invalid_budget",
+            details={"hours_per_period": hours_per_period, "period_label": period_label},
+        )
+        return err
 
     analysis = analyze_dependency_graph(modules, completed_ids=completed_ids)
     if analysis["status"] != "ok":
+        log_intent_outcome(
+            _logger,
+            event="tool_execution",
+            intent="build_learning_timeline",
+            outcome=str(analysis.get("status", "error")),
+            duration_ms=(time.perf_counter() - start) * 1000,
+            error_type=analysis.get("error_type"),
+        )
         return analysis
 
     label = (period_label or "day").strip().lower()
@@ -455,7 +506,7 @@ def build_learning_timeline(
 
     warnings = list(analysis["warnings"]) + zero_hour_notes
 
-    return {
+    result = {
         "status": "ok",
         "period_label": label,
         "hours_per_period": budget,
@@ -467,6 +518,20 @@ def build_learning_timeline(
         "completed_ids": analysis["completed_ids"],
         "warnings": warnings,
     }
+    log_intent_outcome(
+        _logger,
+        event="tool_execution",
+        intent="build_learning_timeline",
+        outcome="ok",
+        duration_ms=(time.perf_counter() - start) * 1000,
+        details={
+            "period_label": label,
+            "hours_per_period": budget,
+            "total_periods": len(periods),
+            "total_effort_hours": analysis["total_effort_hours"],
+        },
+    )
+    return result
 
 
 def _safe_mermaid_id(raw_id: str) -> str:
@@ -506,7 +571,16 @@ def render_mermaid_graph(
         Dict with status "ok" and "mermaid" string (including fenced diagram body),
         or a structured error dict.
     """
+    start = time.perf_counter()
     if not isinstance(modules, list) or not modules:
+        log_intent_outcome(
+            _logger,
+            event="tool_execution",
+            intent="render_mermaid_graph",
+            outcome="error",
+            duration_ms=(time.perf_counter() - start) * 1000,
+            error_type="invalid_input",
+        )
         return {
             "status": "error",
             "error_type": "invalid_input",
@@ -597,7 +671,127 @@ def render_mermaid_graph(
         lines.append("    classDef done stroke:#188038,stroke-width:2px,fill:#e6f4ea;")
         lines.append(f"    class {','.join(styled_done)} done;")
 
+    mermaid_text = "\n".join(lines)
+    log_intent_outcome(
+        _logger,
+        event="tool_execution",
+        intent="render_mermaid_graph",
+        outcome="ok",
+        duration_ms=(time.perf_counter() - start) * 1000,
+        details={
+            "node_count": len(known_ids),
+            "critical_count": len(styled_crit),
+            "completed_count": len(styled_done),
+        },
+    )
     return {
         "status": "ok",
-        "mermaid": "\n".join(lines),
+        "mermaid": mermaid_text,
+    }
+
+
+def request_plan_approval(
+    summary: str,
+    proposed_assumptions: list[str],
+    tool_context: ToolContext | None = None,
+) -> dict[str, Any]:
+    """Pause orchestration for explicit human approval of proposed plan assumptions.
+
+    Uses ADK's native ``ToolContext.request_confirmation`` when available and
+    always returns a structured status dict for A2A/UI clients.
+
+    Args:
+        summary: Short description of the plan or change awaiting sign-off.
+        proposed_assumptions: Concrete assumptions or edits to confirm (e.g.,
+            default duration estimates or which dependency edge to remove to
+            break a cycle).
+        tool_context: ADK ToolContext injected automatically at runtime.
+
+    Returns:
+        Dict with status "pending_approval", "approved", "rejected", or "error".
+    """
+    start = time.perf_counter()
+    if not isinstance(summary, str) or not summary.strip():
+        log_intent_outcome(
+            _logger,
+            event="hitl_gate",
+            intent="request_plan_approval",
+            outcome="error",
+            duration_ms=(time.perf_counter() - start) * 1000,
+            error_type="invalid_input",
+        )
+        return {
+            "status": "error",
+            "error_type": "invalid_input",
+            "message": "summary must be a non-empty string.",
+        }
+
+    clean_summary = summary.strip()
+    clean_assumptions = [
+        a.strip() for a in (proposed_assumptions or []) if isinstance(a, str) and a.strip()
+    ]
+
+    confirmation = getattr(tool_context, "tool_confirmation", None) if tool_context else None
+    if confirmation is not None:
+        if confirmation.confirmed:
+            log_intent_outcome(
+                _logger,
+                event="hitl_gate",
+                intent="request_plan_approval",
+                outcome="approved",
+                duration_ms=(time.perf_counter() - start) * 1000,
+                details={"assumption_count": len(clean_assumptions)},
+            )
+            return {
+                "status": "approved",
+                "summary": clean_summary,
+                "proposed_assumptions": clean_assumptions,
+                "payload": confirmation.payload,
+            }
+
+        log_intent_outcome(
+            _logger,
+            event="hitl_gate",
+            intent="request_plan_approval",
+            outcome="rejected",
+            duration_ms=(time.perf_counter() - start) * 1000,
+            details={"assumption_count": len(clean_assumptions)},
+        )
+        return {
+            "status": "rejected",
+            "summary": clean_summary,
+            "proposed_assumptions": clean_assumptions,
+            "payload": confirmation.payload,
+            "message": (
+                "Human reviewer rejected or requested changes. Ask what to revise "
+                "before finalizing the learning timeline."
+            ),
+        }
+
+    payload = {
+        "summary": clean_summary,
+        "proposed_assumptions": clean_assumptions,
+    }
+    if tool_context is not None and hasattr(tool_context, "request_confirmation"):
+        tool_context.request_confirmation(
+            hint=f"Please review and approve: {clean_summary}",
+            payload=payload,
+        )
+
+    log_intent_outcome(
+        _logger,
+        event="hitl_gate",
+        intent="request_plan_approval",
+        outcome="pending_approval",
+        duration_ms=(time.perf_counter() - start) * 1000,
+        details={"assumption_count": len(clean_assumptions)},
+    )
+    return {
+        "status": "pending_approval",
+        "summary": clean_summary,
+        "proposed_assumptions": clean_assumptions,
+        "message": (
+            "Paused for human approval. Present the proposed assumptions clearly "
+            "and ask the user to approve or specify edits before finalizing the timeline."
+        ),
     }
