@@ -1,30 +1,47 @@
 {
   "eval_cases": [
     {
-      "eval_case_id": "greeting",
+      "eval_case_id": "onboarding_plan_with_budget",
       "prompt": {
         "role": "user",
-        "parts": [{"text": "Hello, what can you help me with?"}]
+        "parts": [
+          {
+            "text": "Analyze this engineering onboarding plan and give me an optimized learning path, Mermaid dependency graph, total hours, and timeline at 2 hours/day:\n- Dev Environment Setup (2h) — no prerequisites\n- Git & Code Review (2h) — requires Dev Environment Setup\n- Backend Architecture (6h) — requires Dev Environment Setup\n- Integration Testing (3h) — requires Git & Code Review and Backend Architecture\n- Production Deployment (2h) — requires Integration Testing"
+          }
+        ]
       }
     },
     {
-      "eval_case_id": "weather_query",
+      "eval_case_id": "completed_modules_replan",
       "prompt": {
         "role": "user",
-        "parts": [{"text": "What's the weather like in San Francisco?"}]
+        "parts": [
+          {
+            "text": "I have a 5-module onboarding plan:\n- Dev Environment Setup (2h) — no prerequisites\n- Git & Code Review (2h) — requires Dev Environment Setup\n- Backend Architecture (6h) — requires Dev Environment Setup\n- Integration Testing (3h) — requires Git & Code Review and Backend Architecture\n- Production Deployment (2h) — requires Integration Testing\n\nI already completed Dev Environment Setup and Backend Architecture. What's left, how long will it take at 3 hours/day, and show the updated Mermaid graph."
+          }
+        ]
       }
     },
     {
-      "eval_case_id": "capital_lookup",
+      "eval_case_id": "missing_durations_flagged",
       "prompt": {
         "role": "user",
-        "parts": [{"text": "What is the capital of France?"}]
-      },
-      "reference": {
-        "response": {
-          "role": "model",
-          "parts": [{"text": "The capital of France is Paris."}]
-        }
+        "parts": [
+          {
+            "text": "Build me an optimized timeline for this plan at 2 hours/day:\n- Intro to Repo (1h)\n- Service Mesh Deep Dive (requires Intro to Repo)\n- On-Call Shadowing (requires Service Mesh Deep Dive)\n- Final Quiz (1h, requires On-Call Shadowing)"
+          }
+        ]
+      }
+    },
+    {
+      "eval_case_id": "circular_dependency_detected",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Create a learning path and schedule at 2 hours/day for these modules:\n- Module A (2h) — requires Module C\n- Module B (3h) — requires Module A\n- Module C (1h) — requires Module B"
+          }
+        ]
       }
     }
   ]
